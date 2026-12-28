@@ -1,0 +1,40 @@
+services:
+  tutor:
+    build: .
+    user: devuser
+    restart: "no"
+    stop_grace_period: 20s
+    working_dir: /opt/spanish
+    environment:
+      GIT_CREDENTIAL_FORWARDER_SERVER: ${GIT_CREDENTIAL_FORWARDER_SERVER:-host.docker.internal:38274}
+      OAUTH2_FORWARDER_SERVER: ${OAUTH2_FORWARDER_SERVER:-host.docker.internal:48272}
+      BROWSER: o2f-browser
+      GH_BROWSER: o2f-browser
+      GH_CONFIG_DIR: /data/profiles/gh
+      # Keep helpers available to agents with private home directories.
+      GIT_CONFIG_COUNT: "2"
+      GIT_CONFIG_KEY_0: credential.https://github.com.helper
+      GIT_CONFIG_VALUE_0: "!gcf-client"
+      GIT_CONFIG_KEY_1: credential.https://github.com.helper
+      GIT_CONFIG_VALUE_1: "!gh auth git-credential"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - .:/opt/spanish:ro
+      - kkt:/data/kkt
+      - profiles:/data/profiles
+      - learning:/data/learning
+    healthcheck:
+      test: ["CMD", "env", "XDG_CONFIG_HOME=/data", "kkt", "doctor", "--url", "http://localhost:7420/mcp"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  kkt:
+    name: spanish-kkt
+  profiles:
+    name: spanish-profiles
+  learning:
+    name: spanish-learning

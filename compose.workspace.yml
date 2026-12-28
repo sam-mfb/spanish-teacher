@@ -1,0 +1,16 @@
+# Use when /workspace in the development container is the dev-workspace volume.
+services:
+  tutor:
+    volumes:
+      - type: volume
+        source: workspace
+        target: /opt/spanish
+        read_only: true
+        volume:
+          nocopy: true
+          subpath: spanish/spanish
+
+volumes:
+  workspace:
+    external: true
+    name: dev-workspace
