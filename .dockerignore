@@ -1,4 +1,4 @@
-# Application files come from the read-only checkout mount.
+# Application files come from the checkout mount.
 **
 !install/
 !install/*.sh

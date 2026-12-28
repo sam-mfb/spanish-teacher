@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# != 2 || ( $1 != start && $1 != stop ) ]]; then
+    echo 'usage: scripts/tutor start|stop ID' >&2
+    exit 2
+fi
+if [[ -n ${SPANISH_DEV_STATE:-} ]]; then
+    exec "$(dirname "$0")/dev-up" --tutor "$1" "$2"
+fi
+exec python3 "$(dirname "$0")/start-team.py" --tutor "$1" "$2"

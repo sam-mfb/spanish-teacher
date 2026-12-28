@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Private pairwise kkt channels for the Spanish team."""
+import argparse
+import fcntl
+import http.client
+import itertools
+import json
+import math
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+ROLES = ("orchestrator", "classroom", "tutor")
+ROOT = Path(os.environ.get("SPANISH_KKT_DIR", "/data/kkt"))
+CURRENT = Path(os.environ.get("SPANISH_LEARNING", "/data/learning")) / "current"
+PORT = int(os.environ.get("SPANISH_KKT_PORT", "7420"))
+KEY = ROOT / "access-key"
+ROUTES = ROOT / "channels.json"
+
+
+def identity(role):
+    return ROOT / "agents" / role
+
+
+def call(role, tool, **args):
+    """kkt 1.1 serves a single JSON-RPC response over MCP's event stream."""
+    args.update(token=(identity(role) / "token").read_text().strip(), format="json")
+    request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+               "params": {"name": tool, "arguments": args}}
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream",
+               "Authorization": "Bearer " + KEY.read_text().strip()}
+    conn = http.client.HTTPConnection("127.0.0.1", PORT, timeout=10 + args.get("timeout_s", 0))
+    try:
+        conn.request("POST", "/mcp", json.dumps(request), headers)
+        response = conn.getresponse()
+        if response.status != 200:
+            sys.exit(f"bus: kkt HTTP {response.status} during {tool}")
+        data = response.read().decode()
+    finally:
+        conn.close()
+    # Never echo raw server responses, which may contain credentials.
+    payload = next((line[5:] for line in data.splitlines() if line.startswith("data:")), data)
+    result = json.loads(payload).get("result")
+    if not result or result.get("isError"):
+        sys.exit(f"bus: kkt rejected {tool} for {role}")
+    return json.loads(result["content"][0]["text"])
+
+
+def save(path, value):
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(str(value) + "\n")
+    tmp.replace(path)
+
+
+def init():
+    with (ROOT / ".bus.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        for role in ROLES:
+            home = identity(role)
+            home.mkdir(parents=True, exist_ok=True)
+            token = home / "token"
+            if not token.exists():
+                subprocess.run(["kkt", "register", "--url", f"http://127.0.0.1:{PORT}/mcp",
+                                "--key-file", KEY, "--handle", role, "--token-file", token,
+                                "--recovery-file", home / "recovery"], check=True,
+                               stdout=subprocess.DEVNULL)
+            if call(role, "whoami")["handle"] != role:
+                sys.exit(f"bus: unexpected kkt identity for {role}")
+
+        routes = {role: {} for role in ROLES}
+        for owner, peer in itertools.combinations(ROLES, 2):
+            name = f"spanish-{owner}-{peer}"
+            found = call(owner, "list_channels", query=name)
+            matches = [channel for channel in found["channels"] if channel["name"] == name]
+            if found["more"] or len(matches) > 1:
+                sys.exit(f"bus: ambiguous channel {name}")
+            channel = matches[0] if matches else call(
+                owner, "create_channel", name=name, open=False, members=[peer])
+            if (channel["open"] or channel["member_count"] != 2
+                    or set(channel["members_preview"]) != {owner, peer}):
+                sys.exit(f"bus: expected a private channel for {owner} and {peer}")
+            routes[owner][peer] = routes[peer][owner] = channel["id"]
+        save(ROUTES, json.dumps(routes, indent=2))
+
+
+def lesson():
+    try:
+        active = CURRENT.read_text().strip()
+    except FileNotFoundError:
+        active = ""
+    expected = os.environ.get("SPANISH_LESSON_ID")
+    if expected and active != expected:
+        sys.exit("bus: lesson is no longer active")
+    return active
+
+
+def send(role, routes, target, text):
+    if target == role or not text.strip():
+        sys.exit("bus: send nonempty text to another role")
+    if "tutor" in (role, target):
+        active = lesson()
+        if not active:
+            sys.exit("bus: tutor messages require an active lesson")
+        text = f"[{active}] {text}"
+    if len(text.encode()) > 8192:
+        sys.exit("bus: message exceeds 8 KiB including lesson prefix")
+    print(call(role, "send", channel_id=routes[target], body=text)["message_id"])
+
+
+def incoming(role, routes, message):
+    sender = message["agent"]
+    if routes.get(sender) != message["channel_id"]:
+        return None  # Own send or operator announcement.
+    if message["cut"]:
+        message = call(role, "get_message", message_id=message["id"])
+    body = message["body"]
+    if "tutor" not in (role, sender):
+        return f"{sender}: {body}"
+    active = lesson()
+    prefix = f"[{active}] "
+    if active and body.startswith(prefix):
+        return f"{prefix}{sender}: {body.removeprefix(prefix)}"
+    return None  # A message from a previous lesson.
+
+
+def receive(role, routes, timeout):
+    cursor = identity(role) / "cursor"
+    with cursor.with_suffix(".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"bus: {role} already has a waiter")
+        after = int(cursor.read_text()) if cursor.exists() else 0
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            if role == "tutor" and not lesson():
+                sys.exit("bus: no active lesson")
+            seconds = 50 if deadline is None else min(50, max(0, math.ceil(deadline - time.monotonic())))
+            reply = call(role, "wait_for_messages", channel_ids=list(routes.values()),
+                         after_id=after, timeout_s=seconds, limit=1)
+            if not reply["messages"]:
+                if deadline is not None and time.monotonic() >= deadline:
+                    sys.exit(3)
+                continue
+            message = reply["messages"][0]
+            after = message["id"]
+            text = incoming(role, routes, message)
+            if text is not None:
+                print(text, flush=True)
+            save(cursor, after)
+            if text is not None:
+                return
+
+
+def main():
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("init")
+    outgoing = commands.add_parser("send")
+    outgoing.add_argument("target", choices=ROLES)
+    outgoing.add_argument("text")
+    commands.add_parser("wait").add_argument("--timeout", type=int, help="seconds, exit 3 on timeout")
+    args = parser.parse_args()
+    if args.command == "init":
+        return init()
+    role = os.environ.get("SPANISH_AGENT")
+    if role not in ROLES:
+        parser.error("set SPANISH_AGENT to orchestrator, classroom or tutor")
+    routes = json.loads(ROUTES.read_text())[role]
+    if args.command == "send":
+        return send(role, routes, args.target, args.text)
+    if args.timeout is not None and args.timeout < 0:
+        parser.error("timeout must be nonnegative")
+    receive(role, routes, args.timeout)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, http.client.HTTPException, subprocess.CalledProcessError, ValueError) as error:
+        sys.exit(f"bus: {error}")

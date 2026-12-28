@@ -1,0 +1,109 @@
+#!/usr/bin/env python3
+"""Manage one active lesson and its permanent evidence in the learning volume."""
+
+import argparse
+from datetime import datetime, timezone
+import fcntl
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+
+ROOT = Path(os.environ.get("SPANISH_LEARNING", "/data/learning"))
+CURRENT = ROOT / "current"
+SESSIONS = ROOT / "sessions"
+TUTOR = Path(__file__).resolve().with_name("tutor")
+ROLES = {"start": "orchestrator", "observe": "tutor", "handover": "tutor",
+         "assess": "orchestrator"}
+
+
+def current():
+    try:
+        lesson = CURRENT.read_text().strip()
+    except FileNotFoundError:
+        return None
+    if not re.fullmatch(r"[0-9]{8}-[0-9]{6}-[a-f0-9]{8}", lesson):
+        raise ValueError("invalid lesson ID in current")
+    directory = SESSIONS / lesson
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"missing or invalid lesson directory for {lesson}")
+    return lesson
+
+
+def tutor(action, lesson):
+    subprocess.run([TUTOR, action, lesson], check=True, stdout=sys.stderr)
+
+
+def start(briefing):
+    lesson = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
+    directory = SESSIONS / lesson
+    directory.mkdir(parents=True)
+    (directory / "briefing.md").write_text(briefing)
+    for name in ("observations.md", "handover.md", "assessment.md", "exercises.jsonl"):
+        (directory / name).touch()
+    pending = ROOT / f".current-{lesson}"
+    pending.write_text(lesson + "\n")
+    pending.replace(CURRENT)
+    try:
+        tutor("start", lesson)
+    except (OSError, subprocess.CalledProcessError):
+        CURRENT.unlink()
+        print(f"Launch failed. Briefing retained in {directory}", file=sys.stderr)
+        raise
+    print(lesson)
+
+
+def update(command, lesson, body):
+    directory = SESSIONS / lesson
+    if command == "assess":
+        # Keep the active pointer until stop succeeds so a failed stop is retryable.
+        pending = directory / ".assessment.tmp"
+        pending.write_text(body)
+        pending.replace(directory / "assessment.md")
+        tutor("stop", lesson)
+        CURRENT.unlink()
+        return
+    expected = os.environ.get("SPANISH_LESSON_ID")
+    if (expected or os.environ.get("SPANISH_AGENT") == "tutor") and expected != lesson:
+        raise ValueError("tutor lesson does not match the active lesson")
+    name = "observations.md" if command == "observe" else "handover.md"
+    stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    with (directory / name).open("a") as record:
+        record.write(f"## {stamp}\n\n{body}\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=[*ROLES, "status"],
+                        help="All commands except status take Markdown on stdin")
+    command = parser.parse_args().command
+    if command == "status":
+        print(current() or "idle")
+        return
+    role = os.environ.get("SPANISH_AGENT")
+    if role and role != ROLES[command]:
+        raise ValueError(f"{command} belongs to the {ROLES[command]}")
+    body = sys.stdin.read().strip()
+    if not body:
+        raise ValueError(f"{command} requires nonempty input on stdin")
+    ROOT.mkdir(parents=True, exist_ok=True)
+    with (ROOT / ".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        lesson = current()
+        if command == "start":
+            if lesson:
+                raise ValueError(f"assess active lesson {lesson} before starting another")
+            start(body + "\n")
+        elif not lesson:
+            raise ValueError("no active lesson")
+        else:
+            update(command, lesson, body + "\n")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"lesson: {error}")

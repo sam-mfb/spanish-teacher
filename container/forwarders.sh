@@ -17,5 +17,5 @@ check_service o2f "$OAUTH2_FORWARDER_SERVER"
 if timeout 10 gh auth status --hostname github.com >/dev/null 2>&1; then
     echo 'GitHub CLI signed in.'
 else
-    echo 'GitHub CLI could not verify login. Check connectivity or run gh auth login --hostname github.com --git-protocol https --web in tutor.' >&2
+    echo 'GitHub CLI could not verify login. Check connectivity or run ./login github.' >&2
 fi

@@ -6,3 +6,12 @@ backups/
 __pycache__/
 *.py[cod]
 .DS_Store
+
+# Keep accidental learner data out of the public checkout.
+/profile.md
+/progress.md
+/review.md
+/sessions/
+/learning/
+/current
+/.lock

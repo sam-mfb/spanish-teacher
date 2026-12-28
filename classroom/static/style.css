@@ -1,0 +1,128 @@
+:root {
+  --ink: #183938;
+  --green: #10615a;
+  --line: #d4ddd7;
+  --muted: #506762;
+  color: var(--ink);
+  background: #faf9f5;
+  font: 1rem/1.5 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+* { box-sizing: border-box }
+body { width: min(860px, 92%); margin: auto; padding-bottom: 4rem }
+header, .brand, #connection, .progress, .actions {
+  display: flex;
+  align-items: center;
+  gap: .65rem;
+}
+header, .actions { justify-content: space-between; padding: 1.65rem 0 }
+.brand { font: bold clamp(1.12rem, 4vw, 1.55rem) Georgia, serif; letter-spacing: -.035em }
+.brand svg { width: 1.65em }
+#connection { color: var(--muted); font-size: .875rem; gap: .5rem }
+#connection::before {
+  content: "";
+  width: .55rem;
+  height: .55rem;
+  background: #c77628;
+  border-radius: 50%;
+}
+#connection.online::before { background: #248362 }
+.cover {
+  display: flex;
+  align-items: center;
+  min-height: 240px;
+  border-radius: 24px;
+  overflow: hidden;
+  background: #ffead0;
+}
+.intro { flex: 1; min-width: 0; padding: 2.4rem 0 2.4rem 5% }
+.kicker { color: #974223; font-size: .78rem; text-transform: uppercase; font-weight: 750; letter-spacing: .14em }
+h1 {
+  font: bold clamp(2rem, 5vw, 2.85rem)/1.08 Georgia, serif;
+  letter-spacing: -.035em;
+  margin: .7rem 0 0;
+}
+p { margin: 0 }
+#instructions { margin-top: .9rem; white-space: pre-wrap }
+#instructions:empty, .review .actions { display: none }
+.scene { align-self: end; width: 42% }
+#receipt { background: #e1efe7; border-radius: 12px; padding: 1rem 1.3rem; margin-top: 1.5rem }
+.progress { justify-content: space-between; margin: 1.75rem 0 1.15rem; font-size: .9rem; font-weight: 600 }
+progress { width: 32%; height: .5rem; accent-color: var(--green); border: none; background: #e3e8e3; border-radius: 1rem; overflow: hidden }
+progress::-webkit-progress-bar { background: #e3e8e3 }
+progress::-webkit-progress-value { background: var(--green) }
+fieldset {
+  background: white;
+  border: 1px solid #e0e4dd;
+  border-radius: 18px;
+  margin: 0 0 1rem;
+  min-width: 0;
+  padding: clamp(1rem, 4vw, 2rem);
+}
+legend {
+  float: left;
+  width: 100%;
+  display: flex;
+  gap: .85rem;
+  padding: 0;
+  margin-bottom: 1.2rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+  white-space: pre-wrap;
+}
+legend + * { clear: both }
+.number {
+  flex: none;
+  background: #e1efe7;
+  color: var(--green);
+  border-radius: 50%;
+  width: 1.85rem;
+  text-align: center;
+  font: bold 1rem/1.85rem system-ui;
+  align-self: start;
+}
+input, textarea, button { font: inherit; color: inherit }
+input[type=text], textarea, .option {
+  display: block;
+  width: 100%;
+  background: #fdfdfb;
+  border: 1px solid var(--line);
+  padding: .85rem 1rem;
+  border-radius: 10px;
+}
+textarea { resize: vertical; min-height: 7rem }
+.option {
+  display: flex;
+  gap: .8rem;
+  align-items: center;
+  white-space: pre-wrap;
+}
+.option + .option { margin-top: .6rem }
+input[type=radio] { width: 1.1rem; height: 1.1rem; flex: none; accent-color: var(--green); margin: 0 }
+.option:has(:checked) { border-color: var(--green); background: #edf7f2 }
+button, .option:has(:enabled) { cursor: pointer }
+button { border: none; padding: .9rem 1.5rem; background: var(--green); color: white; border-radius: 10px; font-weight: 600 }
+button:disabled { opacity: .7; cursor: wait }
+.keys { display: flex; gap: .35rem; flex-wrap: wrap; margin-top: .75rem }
+.keys button { background: #f2f4ef; color: var(--ink); padding: .35rem; min-width: 2.25rem }
+@media (hover:hover) {
+  .option:has(:enabled):hover, .keys button:hover { background: #e1efe7 }
+  button:enabled:hover { background: var(--ink) }
+}
+:focus-visible { outline: 3px solid #b95626; outline-offset: 3px }
+#error { color: #a13220 }
+.invalid { border-color: #bd412a }
+@media (max-width: 620px) {
+  header { padding: 1rem 0 }
+  #connection { font-size: .78rem }
+  .cover { display: block; min-height: auto }
+  .intro { padding: 1.5rem 1.3rem 0 }
+  .scene { display: block; width: min(70%, 220px); margin-left: auto }
+  .actions { flex-direction: column; align-items: stretch; padding-top: 0 }
+  .progress { margin: 1.2rem 0 }
+  .keys { gap: .22rem }
+  .keys button { min-width: 0; flex: 1; padding-inline: 0 }
+}
+.review .progress { display: none }
+.review #questions { margin-top: 1rem }
+.answer { white-space: pre-wrap; color: var(--green) }

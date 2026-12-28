@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="es-419">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aula de español</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <path fill="#ed844e" d="M12 16h26v22l-7-5H12z"/>
+        <path fill="#125954" d="M2 3h29v22H10l-8 6z"/>
+        <path stroke="white" stroke-width="2.5" stroke-linecap="round" d="M10 11h13M10 17h8"/>
+      </svg>
+      Aula de español
+    </div>
+    <span id="connection" role="status">Conectando</span>
+  </header>
+
+  <main>
+    <section class="cover" aria-labelledby="title">
+      <div class="intro" aria-live="polite">
+        <div class="kicker" id="stage">Aula virtual</div>
+        <h1 id="title">Un momento…</h1>
+        <p id="instructions"></p>
+      </div>
+      <svg viewBox="0 0 360 225" class="scene" aria-hidden="true">
+        <circle cx="218" cy="72" r="50" fill="#ffaf38"/>
+        <path d="M62 60h80m-61-9h31m163 29h70" stroke="#fffaf0" stroke-width="6" stroke-linecap="round"/>
+        <path d="M122 29q8-3 13 4 3-9 12-9m5 19q7-2 10 3 2-6 9-7" stroke="#254949" stroke-width="2.5" fill="none"/>
+        <path fill="#88b6a0" d="M0 225 139 87l44 41 51-30 60 39 66-83v171z"/>
+        <path fill="#428780" d="M25 225 208 125l44 30 108-65v135z"/>
+        <path fill="#ffcf7a" d="M75 225v-54l38-21 40 21v54z"/>
+        <path fill="#eb7544" d="m66 173 47-27 50 27h-17l-33-18-32 18zM137 225v-96h64v96z"/>
+        <path fill="#ae4837" d="M133 122h73v9h-73zM179 131h22v94h-22z"/>
+        <path fill="#fff0ca" d="M196 225v-75l27-18 37 23v70zM243 225V97h42v128z"/>
+        <path fill="#ec7744" d="M239 97h50v7h-50zm4 0q0-21 21-31 21 10 21 31z"/>
+        <path fill="#ffb136" d="M275 104h10v121h-10zM238 132h52v7h-52z"/>
+        <path fill="#214949" d="M254 126v-10a6 6 0 0 1 12 0v10zM149 160v-12a8 8 0 0 1 16 0v12zM103 210v-20a9 9 0 0 1 18 0v20zM211 202v-24a11 11 0 0 1 22 0v24z"/>
+        <path fill="#155e59" d="M0 225q44-65 146-30t214-29v59z"/>
+        <path fill="#173f40" d="M360 225H250q8-36 45-23-34-20-33-48 31 11 46 32-11-39 8-82 17 32 8 78 13-29 36-41zM38 225q-4-25-28-47 31 4 37 25-7-35 13-70 12 30-1 66 11-22 35-24-22 21-27 50z"/>
+      </svg>
+    </section>
+    <noscript>Activa JavaScript para ver los ejercicios.</noscript>
+    <p id="receipt" role="status" hidden></p>
+    <form hidden novalidate>
+      <div class="progress">
+        <label for="count" id="summary"></label>
+        <progress id="count"></progress>
+      </div>
+      <div id="questions"></div>
+      <div class="actions">
+        <p id="error" role="alert"></p>
+        <button type="submit">Enviar respuestas</button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

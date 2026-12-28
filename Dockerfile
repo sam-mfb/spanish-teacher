@@ -38,4 +38,5 @@ RUN bash /opt/install/agy.sh
 RUN bash /opt/install/muse.sh
 
 WORKDIR /opt/spanish
+EXPOSE 8080
 ENTRYPOINT ["/usr/bin/tini", "--", "/opt/spanish/container/entrypoint.sh"]

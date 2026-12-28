@@ -11,6 +11,9 @@ services:
       BROWSER: o2f-browser
       GH_BROWSER: o2f-browser
       GH_CONFIG_DIR: /data/profiles/gh
+      CODEX_HOME: /data/profiles/codex
+      SPANISH_LEARNING: /data/learning
+      LEARNER_REPO: ${LEARNER_REPO:-}
       # Keep helpers available to agents with private home directories.
       GIT_CONFIG_COUNT: "2"
       GIT_CONFIG_KEY_0: credential.https://github.com.helper
@@ -20,12 +23,14 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
-      - .:/opt/spanish:ro
+      - .:/opt/spanish:rw
       - kkt:/data/kkt
       - profiles:/data/profiles
       - learning:/data/learning
+    ports:
+      - "${CLASSROOM_BIND:-127.0.0.1}:${CLASSROOM_PORT:-8080}:8080"
     healthcheck:
-      test: ["CMD", "env", "XDG_CONFIG_HOME=/data", "kkt", "doctor", "--url", "http://localhost:7420/mcp"]
+      test: ["CMD", "/opt/spanish/container/health.sh"]
       interval: 10s
       timeout: 5s
       retries: 3
@@ -33,8 +38,8 @@ services:
 
 volumes:
   kkt:
-    name: spanish-kkt
+    name: ${SPANISH_VOLUME_PREFIX:-spanish}${LEARNER_REPO:+-personal}-kkt
   profiles:
-    name: spanish-profiles
+    name: ${SPANISH_VOLUME_PREFIX:-spanish}${LEARNER_REPO:+-personal}-profiles
   learning:
-    name: spanish-learning
+    name: ${SPANISH_VOLUME_PREFIX:-spanish}${LEARNER_REPO:+-personal}-learning

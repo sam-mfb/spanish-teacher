@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Start unsandboxed Codex in an existing spanish tmux session using the caller's login."""
+import argparse
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+STATE = Path(os.getenv("SPANISH_DEV_STATE", "~/.local/state/spanish-test")).expanduser().resolve()
+LEARNING = STATE / "learning"
+KKT = STATE / "kkt"
+PORT = int(os.getenv("SPANISH_KKT_PORT", "17420"))
+WEB = int(os.getenv("CLASSROOM_PORT", "18080"))
+ENV = dict(GIT_CONFIG_COUNT="0", SPANISH_DEV_STATE=str(STATE), SPANISH_LEARNING=str(LEARNING),
+           SPANISH_KKT_DIR=str(KKT), SPANISH_KKT_PORT=str(PORT),
+           CLASSROOM_HOST=os.getenv("CLASSROOM_HOST", "127.0.0.1"), CLASSROOM_PORT=str(WEB),
+           HOME=str(Path.home()), PATH=os.environ["PATH"],
+           CODEX_HOME=os.getenv("CODEX_HOME", str(Path.home() / ".codex")))
+SERVICES = ("spanish-kkt", "spanish-web")
+ROLES = ("orchestrator", "classroom", "tutor")
+
+
+def tmux(*args):
+    return subprocess.check_output(["tmux", *args], text=True).strip()
+
+
+def windows():
+    rows = tmux("list-windows", "-t", "=spanish", "-F",
+                "#{window_id}|#{window_panes}|#{@spanish_dev}|#{@spanish_lesson}|#{window_name}")
+    result = {}
+    for row in rows.splitlines():
+        wid, panes, owner, lesson, name = row.split("|", 4)
+        if name in (*SERVICES, *ROLES):
+            if owner != str(STATE) or panes != "1" or name in result:
+                raise ValueError(f"conflicting tmux window {name}, leaving it alone")
+            result[name] = (wid, lesson)
+    return result
+
+
+def start(name, command, lesson="", **extra):
+    # Pass an argv vector directly. tmux may have a stale PATH, HOME or Codex environment.
+    env = {**ENV, **extra}
+    args = ["env", "-u", "DEV_TOKEN", "-u", "KKT_TOKEN", "-u", "KKT_TOKEN_FILE",
+            "-u", "KKT_ACCESS_KEY", "-u", "SPANISH_AGENT", "-u", "SPANISH_LESSON_ID",
+            "-u", "CODEX_THREAD_ID", "-u", "CODEX_SESSION_ID", "-u", "LEARNER_REPO"]
+    args.extend(f"{key}={value}" for key, value in env.items())
+    wid = tmux("new-window", "-dP", "-F", "#{window_id}", "-t", "spanish:",
+               "-n", name, "-c", ROOT, *args, *command)
+    tmux("set-option", "-w", "-t", wid, "@spanish_dev", str(STATE))
+    if lesson:
+        tmux("set-option", "-w", "-t", wid, "@spanish_lesson", lesson)
+
+
+def agent(team, role, lesson=""):
+    _, provider, model, path = team[role]
+    if provider != "codex":
+        raise ValueError("dev mode requires Codex")
+    body = path.read_text().replace("/opt/spanish", str(ROOT)).replace("/data/learning", str(LEARNING))
+    body = body.replace("127.0.0.1:8080", f"127.0.0.1:{WEB}")
+    body = body.replace(" (host `./status` shows the configured port)", "")
+    body = re.sub(r"\./attach (tutor|orchestrator)", r"tmux attach -t spanish:\1", body)
+    prompt = (f"You are the Spanish team's {role}. Work in the current project directory. "
+              f"Use scripts/bus for team messages. Learning files live under {LEARNING}.\n\n{body}")
+    extra = dict(SPANISH_AGENT=role)
+    if lesson:
+        extra["SPANISH_LESSON_ID"] = lesson
+        briefing = LEARNING / "sessions" / lesson / "briefing.md"
+        if (LEARNING / "current").read_text().strip() != lesson or not briefing.read_text().strip():
+            raise ValueError("expected current lesson with nonempty briefing")
+        prompt += f"\nBegin a fresh lesson {lesson}. Read {briefing} before speaking."
+    # Codex filters the environment again when it runs shell commands. Use the
+    # target session's socket even when dev-up was invoked outside tmux.
+    socket = tmux("display-message", "-p", "-t", "=spanish:", "#{socket_path},#{pid},#{session_id}")
+    shell_env = {**ENV, **extra, "TMUX": socket.replace(",$", ",")}
+    settings = ", ".join(f"{key}={json.dumps(value, ensure_ascii=False)}"
+                         for key, value in shell_env.items())
+    cmd = ["codex", "-a", "never", "-s", "danger-full-access", "--disable", "memories",
+           "-c", 'shell_environment_policy.exclude=["LEARNER_REPO"]',
+           "-c", "shell_environment_policy.set={" + settings + "}"]
+    if model != "default":
+        cmd.extend(["--model", model])
+    start(role, [*cmd, prompt], lesson, **extra)
+
+
+def ready():
+    for _ in range(60):
+        if not set(SERVICES).issubset(windows()):
+            raise ValueError("development service exited, check port availability")
+        if (KKT / "access-key").exists():
+            conn = http.client.HTTPConnection("127.0.0.1", WEB, timeout=1)
+            try:
+                conn.request("GET", "/health")
+                if conn.getresponse().status == 200:
+                    subprocess.run([ROOT / "scripts/bus", "init"], env={**ENV,
+                                   "XDG_CONFIG_HOME": str(STATE)}, check=True)
+                    return
+            except (OSError, http.client.HTTPException):
+                pass
+            finally:
+                conn.close()
+        time.sleep(.1)
+    raise ValueError("timed out waiting for development services")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--down", action="store_true")
+    mode.add_argument("--tutor", nargs=2, metavar=("ACTION", "ID"))
+    args = parser.parse_args()
+    os.umask(0o077)
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / ".dev.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        running = windows()
+        if args.down:
+            for name in reversed((*SERVICES, *ROLES)):
+                if name in running:
+                    tmux("kill-window", "-t", running[name][0])
+            return
+        action, lesson = args.tutor or (None, None)
+        if args.tutor:
+            if action not in ("start", "stop") or not re.fullmatch(r"\d{8}-\d{6}-[a-f0-9]{8}", lesson):
+                parser.error("invalid tutor action or lesson")
+            if "tutor" in running:
+                wid, current = running["tutor"]
+                if current != lesson:
+                    raise ValueError("another tutor is running")
+                if action == "stop":
+                    tmux("kill-window", "-t", wid)
+                return
+            if action == "stop":
+                return
+        team = runpy.run_path(str(ROOT / "scripts/start-team.py"))["validate"](ROOT / "config/team.json")
+        if not shutil.which("codex") or not shutil.which("kkt"):
+            raise ValueError("install codex and kkt first")
+        # Use the same isolated checkout for startup and direct tutor launches.
+        # ENV deliberately omits LEARNER_REPO and caller Git overrides.
+        LEARNING.mkdir(exist_ok=True)
+        subprocess.run([ROOT / "scripts/learner", "init"], env=ENV, check=True)
+        if lesson:
+            if "tutor" not in team:
+                raise ValueError("tutor disabled")
+            return agent(team, "tutor", lesson)
+        KKT.mkdir(exist_ok=True)
+        if "spanish-kkt" not in running:
+            start("spanish-kkt", ["kkt", "serve", "--bind", f"127.0.0.1:{PORT}",
+                                  "--db", KKT / "kashkeshet.db"], XDG_CONFIG_HOME=str(STATE))
+        if "spanish-web" not in running:
+            start("spanish-web", [sys.executable, "-u", ROOT / "classroom/server.py"])
+        ready()
+        for name in ("orchestrator", "classroom"):
+            if name in team and name not in running:
+                agent(team, name)
+        print(f"Development team in tmux spanish. Classroom http://127.0.0.1:{WEB}/")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"dev-up: {error}")

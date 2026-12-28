@@ -1,7 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 umask 077
-
-XDG_CONFIG_HOME=/data kkt doctor --url http://localhost:7420/mcp
-
-"$(dirname "$0")/forwarders.sh"
+cd /opt/spanish
+container/health.sh
+if [[ ! -w . ]]; then
+    echo "The orchestrator needs a writable checkout. Check the mount and ownership for UID $(id -u)." >&2
+    exit 1
+fi
+container/forwarders.sh
+scripts/learner init
+scripts/bus init

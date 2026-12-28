@@ -9,6 +9,15 @@ fi
 
 compose up -d --build --wait tutor
 compose exec -T tutor /opt/spanish/container/setup.sh
+classroom_url
 if [[ $# == 0 ]]; then
+    if compose exec -T tutor jq -e 'any(.agents[]; .enabled != false and .provider == "codex")' config/team.json >/dev/null &&
+        ! compose exec -T tutor codex login status >/dev/null 2>&1; then
+        echo "Run ./login once for Codex, then ./up. Infrastructure is ready." >&2
+        exit 1
+    fi
     compose exec -T tutor /opt/spanish/container/start-team.sh
+    echo "Use ./attach orchestrator to plan a lesson and ./attach tutor once it starts."
+else
+    echo "For first-time Codex setup, run ./login followed by ./up."
 fi

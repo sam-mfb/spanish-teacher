@@ -1,4 +1,23 @@
 {
   "kkt_url": "http://localhost:7420/mcp",
-  "agents": []
+  "agents": [
+    {
+      "name": "orchestrator",
+      "provider": "codex",
+      "model": "default",
+      "instructions": "agents/orchestrator/AGENT.md"
+    },
+    {
+      "name": "classroom",
+      "provider": "codex",
+      "model": "default",
+      "instructions": "agents/classroom/AGENT.md"
+    },
+    {
+      "name": "tutor",
+      "provider": "codex",
+      "model": "default",
+      "instructions": "agents/tutor/AGENT.md"
+    }
+  ]
 }

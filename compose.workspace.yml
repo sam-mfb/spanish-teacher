@@ -5,7 +5,6 @@ services:
       - type: volume
         source: workspace
         target: /opt/spanish
-        read_only: true
         volume:
           nocopy: true
           subpath: spanish/spanish

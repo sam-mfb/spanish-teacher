@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Initialize or sync the separate learner Git checkout."""
+import argparse
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+
+ROOT = Path(os.environ.get("SPANISH_LEARNING", "/data/learning"))
+URL = os.environ.get("LEARNER_REPO", "")
+RECORD = re.compile(
+    rb"(?:profile|progress|review)\.md|sessions/[0-9]{8}-[0-9]{6}-[a-f0-9]{8}/"
+    rb"(?:(?:briefing|observations|handover|assessment)\.md|exercises\.jsonl)"
+)
+
+
+def run(*args, data=b"", check=True):
+    # Never echo helper output, API responses or remote diagnostics.
+    return subprocess.run(args, cwd=ROOT, input=data, capture_output=True,
+                          timeout=60, check=check)
+
+
+def git(*args, **kwargs):
+    return run("git", "-c", "core.hooksPath=/dev/null", "-c", "http.followRedirects=false",
+               *args, **kwargs).stdout
+
+
+def private_branch():
+    match = re.fullmatch(r"https://github\.com/([a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+?)(?:\.git)?", URL)
+    if not match or match[1].split("/")[1] in (".", ".."):
+        sys.exit("learner: expected https://github.com/OWNER/REPO")
+    name = match[1]
+    endpoint = f"/repos/{name}"
+    try:
+        raw = run("gh", "api", "--hostname", "github.com", endpoint).stdout
+    except (FileNotFoundError, subprocess.CalledProcessError):
+        # The container may have only forwarded Git credentials, without a gh login.
+        reply = git("credential", "fill", data=f"url={URL}\n\n".encode())
+        token = dict(line.split(b"=", 1) for line in reply.splitlines() if b"=" in line).get(b"password")
+        if not token:
+            sys.exit("learner: GitHub credentials unavailable")
+        conn = http.client.HTTPSConnection("api.github.com", timeout=20)
+        try:
+            conn.request("GET", endpoint, headers={"User-Agent": "spanish-teacher",
+                                                   "Authorization": b"Bearer " + token})
+            response = conn.getresponse()
+            if response.status != 200:
+                sys.exit("learner: cannot verify GitHub repository visibility")
+            raw = response.read()
+        finally:
+            conn.close()
+    repo = json.loads(raw)
+    if (repo["full_name"].lower() != name.lower() or repo["private"] is not True
+            or repo.get("visibility", "private") != "private"):
+        sys.exit("learner: expected the configured private GitHub repository")
+    branch = repo["default_branch"]
+    git("check-ref-format", "--branch", branch)
+    return branch
+
+
+def empty_lock(path):
+    return (path.name == ".lock" and not path.is_symlink()
+            and path.is_file() and path.stat().st_size == 0)
+
+
+def update(branch):
+    git("fetch", "--no-tags", "origin")
+    ref = f"refs/remotes/origin/{branch}"
+    if not git("show-ref", "--verify", "--hash", ref, check=False):
+        return  # Empty private repository.
+    status = git("status", "--porcelain", "-z", "--untracked-files=all")
+    changes = set(status.split(b"\0")) - {b""}
+    if empty_lock(ROOT / ".lock"):
+        changes.discard(b"?? .lock")
+    if changes:
+        print("learner: fetched, preserving local changes")
+        return
+    git("merge", "--ff-only", ref)
+
+
+def staged_records():
+    staged = git("diff", "--cached", "--name-only", "--no-renames", "-z")
+    if any(path and not RECORD.fullmatch(path) for path in staged.split(b"\0")):
+        sys.exit("learner: unrelated staged changes, review the learner index")
+    return bool(staged)
+
+
+def sync(branch):
+    staged_records()
+    files = git("ls-files", "--modified", "--others", "--exclude-standard", "-z")
+    paths = {path for path in files.split(b"\0") if RECORD.fullmatch(path)}
+    for path in paths:
+        record = ROOT / os.fsdecode(path)
+        if record.is_symlink() or (record.exists() and not record.is_file()):
+            sys.exit("learner: records must be regular files")
+    if paths:
+        git("add", "--pathspec-from-file=-", "--pathspec-file-nul",
+            data=b"\0".join(sorted(paths)) + b"\0")
+    if staged_records():
+        git("-c", "user.name=Spanish Teacher", "-c", "user.email=teacher@localhost",
+            "commit", "--no-gpg-sign", "-m", "Update learner records")
+        print("learner: committed records locally")
+    # Even a no-change sync must retry an earlier failed push.
+    if URL and git("rev-parse", "--verify", "HEAD", check=False):
+        git("push", "origin", f"HEAD:refs/heads/{branch}")
+        print("learner: pushed records")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("command", choices=("init", "sync"))
+    command = parser.parse_args().command
+    if command == "sync" and os.environ.get("SPANISH_AGENT") not in (None, "", "orchestrator"):
+        sys.exit("learner: only the orchestrator may sync")
+    os.umask(0o077)
+    os.environ["GIT_TERMINAL_PROMPT"] = "0"
+    for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"):
+        os.environ.pop(key, None)
+    ROOT.mkdir(parents=True, exist_ok=True)
+    lock = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        configure(command)
+    finally:
+        os.close(lock)
+
+
+def configure(command):
+    branch = None
+    metadata = ROOT / ".git"
+    if ROOT.resolve() == Path(__file__).resolve().parents[1] or metadata.is_symlink():
+        sys.exit("learner: use a separate learning directory")
+    if not metadata.is_dir():
+        if (command != "init" or metadata.exists()
+                or (URL and not all(empty_lock(path) for path in ROOT.iterdir()))):
+            sys.exit("learner: initialize a separate empty learner volume first")
+        branch = private_branch() if URL else "main"
+        git("init", "-b", branch)
+        if URL:
+            git("remote", "add", "origin", URL)
+    if Path(os.fsdecode(git("rev-parse", "--show-toplevel").rstrip())) != ROOT.resolve():
+        sys.exit("learner: invalid learner checkout")
+    remotes = git("remote").splitlines()
+    if URL:
+        expected = [URL.encode()]
+        if (remotes != [b"origin"] or git("remote", "get-url", "--all", "origin").splitlines() != expected
+                or git("remote", "get-url", "--push", "--all", "origin").splitlines() != expected):
+            sys.exit("learner: remote mismatch, check LEARNER_REPO and learner volume")
+        branch = branch or private_branch()
+        if git("symbolic-ref", "HEAD").strip() != f"refs/heads/{branch}".encode():
+            sys.exit("learner: expected the GitHub default branch")
+    elif remotes:
+        sys.exit("learner: local test mode refuses a checkout with remotes")
+    else:
+        branch = "main"
+    if command == "sync":
+        sync(branch)
+    elif URL:
+        update(branch)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, http.client.HTTPException):
+        sys.exit("learner: operation failed, check checkout, credentials and connectivity before retrying")

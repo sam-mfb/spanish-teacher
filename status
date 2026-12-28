@@ -7,6 +7,8 @@ if [[ -z $(compose ps --status running --quiet tutor) ]]; then
     echo 'Tutor is stopped.'
     exit 0
 fi
+classroom_url
+compose exec -T tutor scripts/lesson status
 compose exec -T tutor /opt/spanish/container/forwarders.sh
 if compose exec -T tutor tmux has-session -t =spanish 2>/dev/null; then
     compose exec -T tutor tmux list-windows -t spanish -F '#{window_name}  #{pane_current_command}'
