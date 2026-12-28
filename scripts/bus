@@ -3,7 +3,6 @@
 import argparse
 import fcntl
 import http.client
-import itertools
 import json
 import math
 import os
@@ -12,7 +11,9 @@ import subprocess
 import sys
 import time
 
-ROLES = ("orchestrator", "classroom", "tutor")
+ROLES = ("orchestrator", "classroom", "tutor", "developer")
+LINKS = (("orchestrator", "classroom"), ("orchestrator", "tutor"),
+         ("classroom", "tutor"), ("orchestrator", "developer"))
 ROOT = Path(os.environ.get("SPANISH_KKT_DIR", "/data/kkt"))
 CURRENT = Path(os.environ.get("SPANISH_LEARNING", "/data/learning")) / "current"
 PORT = int(os.environ.get("SPANISH_KKT_PORT", "7420"))
@@ -70,7 +71,7 @@ def init():
                 sys.exit(f"bus: unexpected kkt identity for {role}")
 
         routes = {role: {} for role in ROLES}
-        for owner, peer in itertools.combinations(ROLES, 2):
+        for owner, peer in LINKS:
             name = f"spanish-{owner}-{peer}"
             found = call(owner, "list_channels", query=name)
             matches = [channel for channel in found["channels"] if channel["name"] == name]
@@ -99,6 +100,8 @@ def lesson():
 def send(role, routes, target, text):
     if target == role or not text.strip():
         sys.exit("bus: send nonempty text to another role")
+    if target not in routes:
+        sys.exit(f"bus: no private channel between {role} and {target}")
     if "tutor" in (role, target):
         active = lesson()
         if not active:
@@ -125,8 +128,16 @@ def incoming(role, routes, message):
     return None  # A message from a previous lesson.
 
 
-def receive(role, routes, timeout):
+def receive(role, routes, timeout, sender):
     cursor = identity(role) / "cursor"
+    # Maintenance and lesson waiters run independently, even during a lesson.
+    if sender:
+        if sender not in routes:
+            sys.exit(f"bus: no private channel between {role} and {sender}")
+        routes = {sender: routes[sender]}
+        cursor = identity(role) / f"cursor-{sender}"
+    elif role == "orchestrator":
+        routes.pop("developer", None)
     with cursor.with_suffix(".lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -162,19 +173,22 @@ def main():
     outgoing = commands.add_parser("send")
     outgoing.add_argument("target", choices=ROLES)
     outgoing.add_argument("text")
-    commands.add_parser("wait").add_argument("--timeout", type=int, help="seconds, exit 3 on timeout")
+    wait = commands.add_parser("wait")
+    wait.add_argument("--timeout", type=int, help="seconds, exit 3 on timeout")
+    wait.add_argument("--from", dest="sender", choices=["developer"],
+                      help="read developer reports separately from ordinary messages")
     args = parser.parse_args()
     if args.command == "init":
         return init()
     role = os.environ.get("SPANISH_AGENT")
     if role not in ROLES:
-        parser.error("set SPANISH_AGENT to orchestrator, classroom or tutor")
+        parser.error("set SPANISH_AGENT to one of " + ", ".join(ROLES))
     routes = json.loads(ROUTES.read_text())[role]
     if args.command == "send":
         return send(role, routes, args.target, args.text)
     if args.timeout is not None and args.timeout < 0:
         parser.error("timeout must be nonnegative")
-    receive(role, routes, args.timeout)
+    receive(role, routes, args.timeout, args.sender)
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@
 
 ## Two repositories
 
-Keep the reusable teaching system in public `spanish-teacher`. Mount its checkout at `/opt/spanish` so the orchestrator can maintain instructions, tools and configuration. Keep learner identity, preferences, answers and assessments in a separate Git checkout at `$SPANISH_LEARNING` (`/data/learning` in Docker). Never stage learner records in the teacher repository.
+Keep the reusable teaching system in public `spanish-teacher`. Mount its checkout at `/opt/spanish` so the orchestrator can delegate maintenance of instructions, tools and configuration. Keep learner identity, preferences, answers and assessments in a separate Git checkout at `$SPANISH_LEARNING` (`/data/learning` in Docker). Never stage learner records in the teacher repository.
 
 | Mode | Learner Git | Docker volume names with default prefix |
 | --- | --- | --- |
@@ -28,6 +28,14 @@ Use a unique `SPANISH_VOLUME_PREFIX` for each learner. Keep the URL in ignored `
 
 Sync commits the three learner notes and the five session files (including `briefing.md`). Exclude transient state, locks and credentials. Personal mode verifies the private destination and pushes without force. Retain local commits after failure and retry sync when access returns. Resolve diverged histories with human review.
 
+## On-demand maintenance
+
+Keep the developer outside the persistent team launcher. The orchestrator delegates setup changes between lessons. Use one job per repository and run jobs sequentially. The fourth kkt identity communicates only with the orchestrator.
+
+1. The orchestrator supplies a scoped task on stdin to `scripts/developer start teacher` or `scripts/developer start learner`. The launcher sends the task over kkt and creates a detached window in the existing `spanish` tmux session. Lesson starts and maintenance are mutually exclusive.
+2. The worker receives the matching job, combines it with [developer instructions](agents/developer/AGENT.md) and runs fresh `codex exec` in the selected repository with the shared Codex login. Set `SPANISH_AGENT=developer` and `SPANISH_TARGET` to the selected target. This is a workflow boundary. All roles have full filesystem access.
+3. The worker sends its report to the orchestrator and exits. Use `scripts/developer status` and `scripts/developer wait --timeout 60` to track the job. Exit code 3 means the wait timed out. A separate kkt cursor keeps lesson messages available. Review the changes and tests in the selected checkout. Keep learner material out of teacher changes and require explicit direction before committing or publishing maintenance work.
+
 ## Verification
 
-Check shell syntax, team configuration, lesson transitions, classroom submissions and learner Git in temporary directories. Render Compose with and without a learner URL to verify volume separation. Use isolated volumes, disabled external networking and simulated provider clients for Docker integration tests. Verify two lesson cycles and inspect the committed file list. Keep real provider sign-in and private GitHub access separate from automated checks.
+Check shell syntax, team configuration, lesson transitions, classroom submissions and learner Git in temporary directories. Exercise both developer targets using disposable repositories, real kkt and isolated tmux with a simulated Codex CLI. Render Compose with and without a learner URL to verify volume separation. Use isolated volumes, disabled external networking and simulated provider clients for Docker integration tests. Verify two lesson cycles and inspect the committed file list. Keep real provider sign-in and private GitHub access separate from automated checks.

@@ -13,7 +13,7 @@ Run `./down` before switching modes. Personal mode selects separate volumes for 
 
 ## First run
 
-Use Bash and Docker Compose v2 with a running Docker Engine. Run the commands from this checkout. The first build downloads the image, tools and provider CLIs. The container runs as UID 1002 and needs write access to the checkout, including its Git metadata if you want the orchestrator to manage Git. On Linux, check ownership or grant that UID appropriate access before starting.
+Use Bash and Docker Compose v2 with a running Docker Engine. Run the commands from this checkout. The first build downloads the image, tools and provider CLIs. The container runs as UID 1002 and needs write access to the checkout, including its Git metadata for Git operations. On Linux, check ownership or grant that UID appropriate access before starting.
 
 **Use a trusted checkout and trusted prompts.** The orchestrator can change the actual repository. All roles share a Unix account and can access the mounted files, profiles and credentials. Codex runs without interactive command approvals or its own filesystem sandbox inside the container. Review local changes and keep unrelated secrets out of the checkout.
 
@@ -26,7 +26,7 @@ Before the first Codex login, [configure browser forwarding](#browser-forwarding
 ./attach
 ```
 
-`./up --no-team` starts the private kkt server and classroom website, checks the host services, initializes the learner checkout and provisions the three kkt identities. In personal mode, if setup stops because GitHub access is missing, the service is already running. Run `./login github`, then repeat `./up --no-team` to finish setup. With unchanged settings, startup leaves an existing team running. `./login` runs `codex login` for browser OAuth. Complete sign-in in the Docker host’s browser and wait for the terminal to confirm success. The three roles share one container-only Codex profile at `/data/profiles/codex`. A fresh tutor reuses that login. No host Codex files are needed.
+`./up --no-team` starts the private kkt server and classroom website, checks the host services, initializes the learner checkout and provisions four kkt identities. In personal mode, if setup stops because GitHub access is missing, the service is already running. Run `./login github`, then repeat `./up --no-team` to finish setup. With unchanged settings, startup leaves an existing team running. `./login` runs `codex login` for browser OAuth. Complete sign-in in the Docker host’s browser and wait for the terminal to confirm success. All Codex roles share one container-only profile at `/data/profiles/codex`. Fresh tutors and developers reuse that login. No host Codex files are needed.
 
 ### Nested development workspace
 
@@ -54,6 +54,17 @@ Prefix subsequent commands with `spanish_dev` too, for example `spanish_dev ./at
 
 Use `./up` on subsequent days. It launches missing persistent roles. `./attach classroom` is useful for inspecting the exercise agent. `./down` stops the service and preserves all three data volumes. Native terminal processes end on shutdown. After an interruption, check `./status` and ask the orchestrator to review the active lesson before starting another. A new lesson requires the previous assessment to be complete.
 
+## Request maintenance
+
+Between lessons, ask the orchestrator for a specific change. For example, “Have the developer improve the classroom keyboard controls and test them.” The orchestrator sends one task at a time over a private kkt channel. A fresh Codex developer runs in a detached `developer` window in the same `spanish` tmux session, reports back and exits. In Docker, sign in once with `./login` for the developer even if you chose another provider for the orchestrator. Local test mode reuses the host Codex login.
+
+- Choose **teacher** for software, prompts, tests and configuration in the public checkout. Use synthetic examples and keep personal information out of these changes.
+- Choose **learner** for repairs to private records in the learner checkout. Ordinary lesson planning, assessment and sync stay with the orchestrator.
+
+Finish the debrief before requesting maintenance. Wait for the orchestrator to review the report, tests and Git diff before starting another lesson or shutting down. The developer leaves edits uncommitted. Ask the orchestrator explicitly to commit or publish maintenance changes. Review pending learner edits before the next debrief because routine sync can include them. For a requested teacher commit without a configured identity, provide the author name and email to use with `git -c user.name="NAME" -c user.email="EMAIL" commit` for that command only.
+
+The repository choice sets the working directory and task scope. The developer shares the same full access as the other roles. The image includes Git, Python with virtual environments, Node.js and npm, build tools, ShellCheck and the Docker CLI with Compose for configuration checks. No Docker socket is mounted. Run image builds and container integration tests on the Docker host.
+
 ## Configuration and diagnostics
 
 Use `settings.env` for local overrides. Shell environment values take precedence. Set `CLASSROOM_PORT` to change the published host port. The classroom listens on port 8080 in the container. By default, `CLASSROOM_BIND=127.0.0.1` limits the published port to host loopback.
@@ -62,7 +73,7 @@ Use `settings.env` for local overrides. Shell environment values take precedence
 
 kkt stays on container loopback at `http://localhost:7420/mcp`. Run `./up` after changing settings. Recreating the service ends running terminals.
 
-The [team configuration](config/team.json) selects each provider, model and instruction file. Codex is the default. For Claude, Muse, Antigravity or OpenCode, use `./login orchestrator`, `./login classroom` or `./login tutor` after configuring that role. Complete sign-in and exit the interactive client. Each non-Codex role uses its own home under `/data/profiles/agents/<role>/<provider>`. Check for permission or onboarding prompts in each window. To apply changed instructions to running agents, finish the lesson, then run `./down` and `./up`.
+The [team configuration](config/team.json) selects the provider, model and instructions for the three lesson roles. The on-demand developer uses [separate instructions](agents/developer/AGENT.md). Codex is the default. For Claude, Muse, Antigravity or OpenCode, use `./login orchestrator`, `./login classroom` or `./login tutor` after configuring that role. Complete sign-in and exit the interactive client. Each non-Codex role uses its own home under `/data/profiles/agents/<role>/<provider>`. Check for permission or onboarding prompts in each window. To apply changed instructions to running agents, finish the lesson, then run `./down` and `./up`.
 
 ### Browser forwarding and optional GitHub access
 
@@ -111,7 +122,10 @@ Open http://127.0.0.1:18080/ for the classroom. Detach with Ctrl-b then d. Run `
 ```bash
 ./tests/smoke.sh
 python3 -B tests/learner.py
+python3 -B tests/bus.py
+python3 -B tests/developer.py
+node --check classroom/static/app.js
 docker compose config --quiet
 ```
 
-These checks do not launch the team or authenticate providers.
+The bus and developer tests use disposable kkt state. The developer test uses isolated tmux and simulated Codex. No provider login is required.

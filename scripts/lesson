@@ -36,7 +36,7 @@ def tutor(action, lesson):
     subprocess.run([TUTOR, action, lesson], check=True, stdout=sys.stderr)
 
 
-def start(briefing):
+def publish(briefing):
     lesson = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-") + secrets.token_hex(4)
     directory = SESSIONS / lesson
     directory.mkdir(parents=True)
@@ -46,6 +46,21 @@ def start(briefing):
     pending = ROOT / f".current-{lesson}"
     pending.write_text(lesson + "\n")
     pending.replace(CURRENT)
+    return lesson, directory
+
+
+def start(briefing):
+    # Developer and learner sync lock the directory, leaving browser reads
+    # available. Release it before tutor startup can run learner init.
+    fd = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ValueError("maintenance or learner operation in progress")
+        lesson, directory = publish(briefing)
+    finally:
+        os.close(fd)
     try:
         tutor("start", lesson)
     except (OSError, subprocess.CalledProcessError):

@@ -11,7 +11,7 @@ import unittest
 BUS = Path(__file__).resolve().parents[1] / "scripts/bus"
 
 
-class BusTest(unittest.TestCase):
+class BusFixture(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -46,10 +46,18 @@ class BusTest(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stderr)
         return result.stdout.rstrip()
 
+
+class BusTest(BusFixture):
     def test_delivery(self):
         channels = self.kkt / "channels.json"
         routes = json.loads(channels.read_text())
-        self.assertEqual(len({c for peers in routes.values() for c in peers.values()}), 3)
+        self.assertEqual(len({c for peers in routes.values() for c in peers.values()}), 4)
+        self.assertEqual(routes["developer"], {"orchestrator": routes["orchestrator"]["developer"]})
+        for role in ("classroom", "tutor"):
+            self.assertNotIn("developer", routes[role])
+            self.bus(role, "send", "developer", "forbidden", code=1)
+            self.bus("developer", "send", role, "forbidden", code=1)
+            self.bus(role, "wait", "--from", "developer", "--timeout", "0", code=1)
         for role in routes:
             for name in ("token", "recovery"):
                 path = self.kkt / "agents" / role / name
@@ -66,13 +74,36 @@ class BusTest(unittest.TestCase):
         self.bus("classroom", "send", "tutor", text)
         self.assertEqual(self.bus("tutor", "wait"), "[lesson1] classroom: " + text)
 
+    def test_developer(self):
+        reports = ("wait", "--from", "developer", "--timeout", "0")
+        ordinary = ("wait", "--timeout", "0")
+        self.current.unlink()
+        task = "job1\nReview changes"
+        self.assertTrue(self.bus("orchestrator", "send", "developer", task).isdigit())
+        self.assertEqual(self.bus("developer", *ordinary), "orchestrator: " + task)
+        self.current.write_text("lesson2")
+        self.bus("tutor", "send", "orchestrator", "question")
+        self.bus("developer", "send", "orchestrator", "job1 done")
+        self.assertEqual(self.bus("orchestrator", *reports), "developer: job1 done")
+        self.assertEqual(self.bus("orchestrator", *ordinary), "[lesson2] tutor: question")
+        self.bus("developer", "send", "orchestrator", "job2 done")
+        self.bus("classroom", "send", "orchestrator", "ready")
+        self.assertEqual(self.bus("orchestrator", *ordinary), "classroom: ready")
+        self.assertEqual(self.bus("orchestrator", *reports), "developer: job2 done")
+        self.bus("orchestrator", *ordinary, code=3)
+        self.bus("orchestrator", *reports, code=3)
+        self.bus("developer", *ordinary, code=3)
+
     def test_blocking_wait(self):
-        env = dict(self.env, SPANISH_AGENT="classroom")
+        env = dict(self.env, SPANISH_AGENT="orchestrator")
         with subprocess.Popen([BUS, "wait", "--timeout", "4"], env=env, text=True,
                               stdout=subprocess.PIPE) as waiter:
             time.sleep(.2)
-            self.bus("classroom", "wait", "--timeout", "0", code=1)
-            self.bus("tutor", "send", "classroom", "ready")
+            self.bus("orchestrator", "wait", "--timeout", "0", code=1)
+            self.bus("developer", "send", "orchestrator", "done")
+            self.assertEqual(self.bus("orchestrator", "wait", "--from", "developer",
+                                      "--timeout", "0"), "developer: done")
+            self.bus("tutor", "send", "orchestrator", "ready")
             output, _ = waiter.communicate(timeout=5)
             self.assertEqual(waiter.returncode, 0)
             self.assertEqual(output, "[lesson1] tutor: ready\n")

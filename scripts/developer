@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""Delegate one maintenance task to a temporary developer in tmux."""
+import argparse
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import time
+import uuid
+
+SCRIPT = Path(__file__).resolve()
+BUS = SCRIPT.with_name("bus")
+TEACHER = SCRIPT.parents[1]
+INSTRUCTIONS = TEACHER / "agents/developer/AGENT.md"
+LEARNER = Path(os.getenv("SPANISH_LEARNING", "/data/learning")).resolve()
+KKT = Path(os.getenv("SPANISH_KKT_DIR", "/data/kkt")).resolve()
+STATE = KKT / "developer.json"
+
+
+@contextmanager
+def lock():
+    with STATE.with_suffix(".lock").open("a") as stream:
+        fcntl.flock(stream, fcntl.LOCK_EX)
+        yield
+
+
+@contextmanager
+def maintenance():
+    fd = os.open(LEARNER, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit("developer: maintenance or learner operation in progress")
+        yield
+    finally:
+        os.close(fd)
+
+
+def save(job, status):
+    job["status"] = status
+    tmp = STATE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(job))
+    tmp.replace(STATE)
+
+
+def tmux(*args):
+    return subprocess.check_output(["tmux", *args], text=True, stderr=subprocess.DEVNULL).strip()
+
+
+def current():
+    if not STATE.exists():
+        return None
+    job = json.loads(STATE.read_text())
+    if job["status"] == "running":
+        try:
+            windows = tmux("list-windows", "-t", "=spanish", "-F", "#{window_id}").splitlines()
+        except subprocess.CalledProcessError:
+            windows = []
+        if job["window"] not in windows:
+            save(job, "failed")
+    return job
+
+
+def show(job):
+    if job:
+        print(job["status"], job["tag"], job["target"])
+    else:
+        print("idle")
+
+
+def bus(*args):
+    result = subprocess.run([BUS, *args], capture_output=True, text=True, timeout=15)
+    if result.returncode == 3:
+        return None
+    if result.returncode:
+        raise ValueError("bus failed")
+    return result.stdout.rstrip()
+
+
+def receive(tag, sender):
+    filters = ["--from", sender] if sender == "developer" else []
+    prefix = f"{sender}: {tag} "
+    # The matching send has already succeeded. Drain older jobs without blocking.
+    while True:
+        message = bus("wait", *filters, "--timeout", "0")
+        if message is None:
+            sys.exit("developer: matching message unavailable or already read")
+        if message.startswith(prefix):
+            return message.removeprefix(prefix)
+
+
+def checkout(target):
+    if (LEARNER / "current").exists():
+        sys.exit("developer: finish the active lesson first")
+    root = TEACHER if target == "teacher" else LEARNER
+    if target == "learner" and (root == TEACHER or (root / ".git").is_symlink()):
+        sys.exit("developer: expected a separate learner checkout")
+    top = subprocess.check_output(["git", "-C", root, "rev-parse", "--show-toplevel"],
+                                  stderr=subprocess.DEVNULL, text=True).rstrip()
+    if Path(top) != root:
+        sys.exit("developer: expected a Git repository root")
+    return root
+
+
+def environment(target):
+    dev = os.getenv("SPANISH_DEV_STATE")
+    home = Path.home() if dev else Path("/data/profiles/agents/developer/codex")
+    codex = os.getenv("CODEX_HOME", str(home / ".codex")) if dev else "/data/profiles/codex"
+    env = dict(HOME=str(home), CODEX_HOME=codex, PATH=os.environ["PATH"], LANG="C.UTF-8",
+               SPANISH_AGENT="developer", SPANISH_TARGET=target, SPANISH_LEARNING=str(LEARNER),
+               SPANISH_KKT_DIR=str(KKT), SPANISH_KKT_PORT=os.getenv("SPANISH_KKT_PORT", "7420"))
+    if dev:
+        env["SPANISH_DEV_STATE"] = dev
+    return env
+
+
+def start(target):
+    task = sys.stdin.read().strip()
+    tag = f"[job {uuid.uuid4().hex}]"
+    message = f"{tag} {task}"
+    if not task or len(message.encode()) > 8192 or "\0" in task:
+        sys.exit("developer: provide a nonempty task within 8 KiB including job tag")
+    with lock(), maintenance():
+        job = current()
+        if job and job["status"] == "running":
+            sys.exit("developer: already running")
+        if "developer" in tmux("list-windows", "-t", "=spanish", "-F", "#{window_name}").splitlines():
+            sys.exit("developer: conflicting tmux window")
+        root = checkout(target)
+        if not INSTRUCTIONS.read_text().strip():
+            sys.exit("developer: missing instructions")
+        bus("send", "developer", message)
+        env = environment(target)
+        window = tmux("new-window", "-d", "-P", "-F", "#{window_id}", "-t", "spanish:",
+                      "-n", "developer", "-c", root, "env", "-i",
+                      *(f"{key}={value}" for key, value in env.items()), SCRIPT, "_run", tag)
+        job = dict(tag=tag, target=target, window=window)
+        save(job, "running")
+        show(job)
+
+
+def execute(job):
+    target = job["target"]
+    root = checkout(target)
+    task = receive(job["tag"], "orchestrator")
+    instructions = INSTRUCTIONS.read_text().strip()
+    if not instructions:
+        raise ValueError("empty instructions")
+    prompt = f"{instructions}\n\nTarget: {target} ({root})\nTask from orchestrator:\n{task}\n"
+    Path.home().mkdir(parents=True, exist_ok=True)
+    env = environment(target)
+    for key in ("SPANISH_KKT_DIR", "SPANISH_KKT_PORT", "SPANISH_DEV_STATE"):
+        env.pop(key, None)
+    if target == "teacher":
+        del env["SPANISH_LEARNING"]
+    settings = ", ".join(f"{k}={json.dumps(v, ensure_ascii=False)}"
+                         for k, v in env.items())
+    with tempfile.TemporaryDirectory(dir=KKT) as directory:
+        report = Path(directory) / "report"
+        subprocess.run(["codex", "exec", "--sandbox", "danger-full-access", "--disable", "memories",
+                        "-c", "shell_environment_policy.set={" + settings + "}", "-o", report, "-"],
+                       input=prompt, text=True, cwd=root, env=env, check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        result = report.read_text().strip()
+        if not result or "\0" in result:
+            raise ValueError("empty or invalid report")
+        if len(result.encode()) > 8100:
+            result = result.encode()[:8100].decode(errors="ignore") + "\n[report truncated]"
+        return result
+
+
+def worker(tag):
+    # Wait for start to publish the job before reading it. Never hold the
+    # state lock across Codex, so status and timed waits remain available.
+    with lock():
+        job = json.loads(STATE.read_text())
+        if not job or job["tag"] != tag or job["status"] != "running":
+            sys.exit(1)
+    try:
+        with maintenance():
+            print("Running maintenance in", job["target"], job["tag"], flush=True)
+            report = execute(job)
+        status = "completed"
+    except (OSError, ValueError, subprocess.SubprocessError, SystemExit):
+        status, report = "failed", "Developer task failed. Review any partial changes."
+    try:
+        bus("send", "orchestrator", f"{tag} {status} {report}")
+        job["sent"] = True
+        print("Report delivered:", status, flush=True)
+    finally:
+        with lock():
+            save(job, status if job.get("sent") else "failed")
+
+
+def wait(timeout):
+    deadline = None if timeout is None else time.monotonic() + timeout
+    tag = None
+    while True:
+        with lock():
+            job = current()
+            if not job or (tag and tag != job["tag"]):
+                sys.exit("developer: no matching job")
+            tag = job["tag"]
+            if job["status"] != "running":
+                if not job.get("sent"):
+                    sys.exit("developer: failed without a report")
+                print(tag, receive(tag, "developer"))
+                return int(job["status"] != "completed")
+        if deadline is not None and time.monotonic() >= deadline:
+            return 3
+        time.sleep(.2)
+
+
+def main():
+    os.umask(0o077)
+    role = os.getenv("SPANISH_AGENT")
+    if role == "developer" and len(sys.argv) == 3 and sys.argv[1] == "_run":
+        return worker(sys.argv[2])
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("start").add_argument("target", choices=["teacher", "learner"])
+    commands.add_parser("status")
+    commands.add_parser("wait").add_argument("--timeout", type=int)
+    args = parser.parse_args()
+    if role != "orchestrator":
+        parser.error("only the orchestrator may manage jobs")
+    if args.command == "start":
+        return start(args.target)
+    if args.command == "wait":
+        if args.timeout is not None and args.timeout < 0:
+            parser.error("timeout must be nonnegative")
+        return wait(args.timeout)
+    with lock():
+        show(current())
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        sys.exit("developer: operation failed, check the checkout, tmux session and private bus")

@@ -1,4 +1,5 @@
 FROM node:22.23.5-bookworm-slim AS node
+FROM docker:28-cli AS docker-cli
 
 FROM ubuntu:noble
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -36,6 +37,17 @@ RUN bash /opt/install/opencode.sh
 # Both vendor installers provide the current release and update themselves.
 RUN bash /opt/install/agy.sh
 RUN bash /opt/install/muse.sh
+
+# Keep maintenance tools after the provider installs to reuse cached layers.
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      build-essential python3-dev python3-venv shellcheck \
+    && rm -rf /var/lib/apt/lists/*
+# Validate Compose files locally without an engine or host Docker socket.
+COPY --from=docker-cli /usr/local/bin/docker /usr/local/bin/docker
+COPY --from=docker-cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/libexec/docker/cli-plugins/docker-compose
+USER devuser
+RUN docker compose version && node --version && npm --version
 
 WORKDIR /opt/spanish
 EXPOSE 8080
