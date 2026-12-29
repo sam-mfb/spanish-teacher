@@ -1,62 +1,137 @@
 # Spanish lessons
 
-Plan a lesson in English in the orchestrator's terminal. Speak Latin American Spanish with a fresh tutor in a second terminal window. When the tutor sets an exercise, answer it in your browser and return to the tutor for feedback. The classroom agent prepares exercises and the web server records your answers. Only the orchestrator assesses progress and plans future reviews.
+Plan in English with the orchestrator, speak Latin American Spanish with a fresh tutor in another terminal window and answer exercises in your browser. The orchestrator reviews your answers and saves progress in a separate private GitHub repository.
 
-## Choose where to keep your lessons
+## First lesson on a local Docker host
 
-This public `spanish-teacher` checkout contains the teaching software and instructions. The orchestrator keeps your profile, progress and lesson evidence in a **separate Git repository** at `/data/learning` inside Docker. Never put learner files or sign-in details in the public checkout.
+Use a trusted single-user machine with a desktop browser, Bash, Git, curl, Docker Desktop running Linux containers with Compose v2, and an account with Codex access. For new host forwarders, have Node.js 22 with npm and a Git HTTPS credential helper ready. The first build downloads the provider CLIs and includes tmux and kkt.
 
-- **Local test** is the default. With `LEARNER_REPO` empty, learner Git works entirely within the learning volume. It refuses a configured remote and never pushes. Use synthetic answers for testing.
-- **Personal lessons** require a private GitHub repository you control. Create a dedicated private repository, copy [settings.env.example](settings.env.example) to the ignored `settings.env` and set `LEARNER_REPO=https://github.com/OWNER/REPO.git` before starting. Use a plain HTTPS URL without embedded credentials. Grant the forwarded GitHub account read and write access or use `./login github` as described below.
+**Review the checkout and prompts before starting.** Codex runs inside Docker with command approvals and sandboxing disabled. All roles share the same Unix account and can access the writable checkout, learner files and sign-ins. Keep unrelated secrets out of the checkout.
 
-Run `./down` before switching modes. Personal mode selects separate volumes for records, messages and sign-ins, so log in again on first use. Test lessons stay local. To switch learners, also choose a fresh `SPANISH_VOLUME_PREFIX` for each person. Return to the previous settings to reopen their volumes.
+### 1. Connect your private records
 
-## First run
+Run these commands on the Docker host. Keep this shell in the public teaching checkout for the rest of the guide.
 
-Use Bash and Docker Compose v2 with a running Docker Engine. Run the commands from this checkout. The first build downloads the image, tools and provider CLIs. The container runs as UID 1002 and needs write access to the checkout, including its Git metadata for Git operations. On Linux, check ownership or grant that UID appropriate access before starting.
+```bash
+docker compose version
+docker info >/dev/null
+git clone https://github.com/sam-mfb/spanish-teacher.git
+cd spanish-teacher
+cp settings.env.example settings.env
+```
 
-**Use a trusted checkout and trusted prompts.** The orchestrator can change the actual repository. All roles share a Unix account and can access the mounted files, profiles and credentials. Codex runs without interactive command approvals or its own filesystem sandbox inside the container. Review local changes and keep unrelated secrets out of the checkout.
+In the ignored `settings.env`, use these values. Replace `OWNER/PRIVATE-REPO` with your existing dedicated **private** GitHub repository. Your GitHub account needs read and push access. Leave credentials out of the URL. Exported shell variables override the file.
 
-Before the first Codex login, [configure browser forwarding](#browser-forwarding-and-optional-github-access) on the Docker host. For the default Codex team on a normal host checkout, run these commands once. If working inside the development container, use the nested workspace commands below instead.
+```dotenv
+LEARNER_REPO=https://github.com/OWNER/PRIVATE-REPO.git
+SPANISH_VOLUME_PREFIX=spanish
+CLASSROOM_BIND=127.0.0.1
+CLASSROOM_PORT=8080
+GIT_CREDENTIAL_FORWARDER_SERVER=host.docker.internal:38274
+OAUTH2_FORWARDER_SERVER=host.docker.internal:48272
+```
+
+The container initializes or updates `/data/learning` itself. Never clone learner files into the public checkout. For a synthetic Docker test, set `LEARNER_REPO=` instead. That mode refuses learner remotes and keeps commits local. Run `./down` before switching modes. Personal mode has separate volumes and sign-ins. Choose a unique `SPANISH_VOLUME_PREFIX` for each learner.
+
+### 2. Prepare host forwarding
+
+Both servers listen on host loopback. Keep them private. The Git forwarder returns credentials over unauthenticated plaintext HTTP. Use only trusted containers and local accounts. Native Linux bridge networking may need extra setup [below](#troubleshooting).
+
+**Already running docker-dev?** Reuse its [forwarders](https://github.com/sam-mfb/docker-dev/blob/main/fwd_servers.sh) on the ports above. Check the whitelist and restart the OAuth server if you change it. Skip duplicate installs and starts. The helper enables passthrough for other clients. Codex only needs browser OAuth.
+
+For a new setup, check that host Git can read the private repository over HTTPS. If your organization disallows device login, use its approved Git HTTPS credential helper. GitHub CLI web sign-in can require a device code. If you already have an authorized GitHub CLI session, `gh auth setup-git` can configure it as the host Git helper.
+
+```bash
+git ls-remote https://github.com/OWNER/PRIVATE-REPO.git HEAD
+npm install -g git-credential-forwarder@1.8.0 oauth2-forwarder@1.9.4
+```
+
+Before starting OAuth, create a minimal whitelist in `~/.config/oauth2-forwarder/` on Linux (or under `$XDG_CONFIG_HOME`) or `~/Library/Application Support/oauth2-forwarder/` on macOS. This Bash block leaves existing files untouched. If it prints a path, add `"auth.openai.com"` to that file’s `domains` array, preserving other entries. An empty array disables filtering.
+
+```bash
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/oauth2-forwarder"
+if [[ $(uname -s) == Darwin ]]; then
+  cfg="$HOME/Library/Application Support/oauth2-forwarder"
+fi
+file="$cfg/whitelist.json"
+if [[ ! -e "$file" && -e "$HOME/.oauth2-forwarder/whitelist.json" ]]; then
+  file="$HOME/.oauth2-forwarder/whitelist.json"
+fi
+if [[ -e "$file" ]]; then
+  printf 'Check existing whitelist: %s\n' "$file"
+else
+  (umask 077 && mkdir -p "$cfg" && set -C &&
+    printf '%s\n' '{"domains":["auth.openai.com"]}' > "$file")
+fi
+```
+
+Run each server in its own host terminal and leave it running. Confirm the OAuth startup message says the whitelist is enabled and includes `auth.openai.com`.
+
+```bash
+GIT_CREDENTIAL_FORWARDER_PORT=38274 gcf-server
+```
+
+```bash
+OAUTH2_FORWARDER_PORT=48272 OAUTH2_FORWARDER_PASSTHROUGH=false o2f-server
+```
+
+Back in the checkout, check both listeners. An HTTP error response at the root still confirms connectivity. No credentials are requested.
+
+```bash
+for port in 38274 48272; do
+  curl --noproxy '*' -sS --max-time 3 -o /dev/null -w "$port HTTP %{http_code}\n" "http://127.0.0.1:$port/"
+done
+```
+
+### 3. Start Docker and sign in
 
 ```bash
 ./up --no-team
+./status
+```
+
+Look for a healthy service, a classroom URL, `idle`, and both `gcf` and `o2f` reachable from Docker. No agent sessions yet is normal. Successful setup verifies repository privacy and initializes the private message bus. You can ignore the GitHub CLI login warning if setup loaded your private records through forwarded Git credentials.
+
+```bash
 ./login
+```
+
+Complete Codex sign-in in the host browser and wait for terminal confirmation. Compose uses `o2f-browser` to relay the callback. Leave host loopback port 1455 free during login. All Codex roles reuse the container profile in `/data/profiles/codex`.
+
+```bash
 ./up
+./status
 ./attach
 ```
 
-`./up --no-team` starts the private kkt server and classroom website, checks the host services, initializes the learner checkout and provisions four kkt identities. In personal mode, if setup stops because GitHub access is missing, the service is already running. Run `./login github`, then repeat `./up --no-team` to finish setup. With unchanged settings, startup leaves an existing team running. `./login` runs `codex login` for browser OAuth. Complete sign-in in the Docker host’s browser and wait for the terminal to confirm success. All Codex roles share one container-only profile at `/data/profiles/codex`. Fresh tutors and developers reuse that login. No host Codex files are needed.
+Expect `orchestrator` and `classroom` windows. The tutor appears when a lesson starts.
 
-### Nested development workspace
+### 4. Try one exercise
 
-When the checkout is on the external Docker volume `dev-workspace`, use Docker with volume subpath support. In each shell, change directories and define this helper to pass both Compose files through sudo.
+1. In tmux press **Ctrl+B**, release, then **w**. Select `classroom` with the arrows and Enter. Complete Codex onboarding and confirm the folder trust prompt only after verifying the workspace. Switch back to `orchestrator` the same way and complete its prompts. Check each fresh tutor window too.
+2. Give your preferred name and goals. Try “I’m a beginner with ten minutes. Start a lesson on ordering lunch in Mexico and include one classroom exercise.”
+3. When the orchestrator confirms the lesson, switch to `tutor`. Try “Quiero pedir el almuerzo. ¿Podemos hacer un ejercicio?” Open [the classroom](http://127.0.0.1:8080/) on the host or use the URL from `./status`. Wait for the question, submit once and return to the tutor for feedback.
+4. Say “Terminemos la clase. Escribe el resumen.” Once the tutor finishes its handover, return to `orchestrator` and ask for a debrief and sync. It assesses the evidence, stops the tutor and pushes your records. Verify `./status` shows `idle` and check the new commit in your private repository.
 
-```bash
-cd /workspace/spanish/spanish
-spanish_dev() { sudo -n env COMPOSE_FILE=compose.yml:compose.workspace.yml "$@"; }
-spanish_dev ./up --no-team
-spanish_dev ./login
-spanish_dev ./up
-spanish_dev ./attach
-```
+Run host commands such as `./status` from a second terminal in the checkout, or detach first. Press **Ctrl+B**, release, then **d** to detach without stopping anything. Rejoin from the host with `./attach` (orchestrator) or `./attach tutor`. Use `./down` after the debrief to stop the tutor container and preserve the volumes. Stop standalone forwarders with Ctrl+C when finished. Next time restart the forwarders, run `./up` and `./attach`.
 
-Prefix subsequent commands with `spanish_dev` too, for example `spanish_dev ./attach tutor`, `spanish_dev ./status` and `spanish_dev ./down`. The published port belongs to the Docker host.
+## Troubleshooting
 
-## Take a lesson
+- **Linux permissions**. The image defaults to UID 1002. On native Linux with a different host UID, grant access to this trusted checkout including Git metadata with the ACL tools below. Run `getent passwd 1002` separately first. Do not grant access if that UID belongs to another user. Run these commands only in the teaching checkout. Ubuntu Noble may already use UID 1000, so blindly overriding the Dockerfile’s `USER_UID` can break `useradd`. If Git reports dubious ownership, verify the mount and run `docker compose --env-file settings.env exec --user root tutor git config --system --add safe.directory /opt/spanish` on the host. This trusts just that path for all roles until the container is recreated.
 
-`./attach` defaults to the orchestrator, even if you last detached from another window.
+  ```bash
+  setfacl -R -m u:1002:rwX .
+  find . -type d -exec setfacl -m "d:u:1002:rwx,d:u:$(id -u):rwx" {} +
+  ```
 
-1. On your first visit, share the name and preferences you want saved in `profile.md`. Tell the orchestrator your goal, for example “I have ten minutes. Help me order lunch in Mexico.” Ask it to start the lesson. It writes a briefing and launches a tutor for this lesson.
-2. Press **Ctrl+B**, release, then **D** to detach from tmux. Run `./attach tutor` and continue in Spanish.
-3. For exercises, open [the classroom](http://127.0.0.1:8080/) on the Docker host. Leave it open between exercises. Submit once and return to the tutor terminal. The page updates as exercises arrive. `./status` shows the actual URL, active lesson ID or idle state, and tmux windows.
-4. Ask the tutor to finish and write its handover. Detach and run `./attach orchestrator`. Ask for a debrief. The orchestrator reviews the evidence, closes the lesson, stops the tutor, updates progress and syncs the learner repository.
-
-Use `./up` on subsequent days. It launches missing persistent roles. `./attach classroom` is useful for inspecting the exercise agent. `./down` stops the service and preserves all three data volumes. Native terminal processes end on shutdown. After an interruption, check `./status` and ask the orchestrator to review the active lesson before starting another. A new lesson requires the previous assessment to be complete.
+- **Host checks pass but Docker cannot connect**. On native Linux, `host.docker.internal` typically resolves to a bridge gateway that cannot reach host loopback. Use Docker Desktop with host loopback access or a private, access-controlled relay reachable only by this container. Set the corresponding `host:port` values in `settings.env` and rerun `./up --no-team`. Never expose the forwarders to the LAN.
+- **Learner setup failed**. Confirm the private URL, GitHub permissions and host helper. If your organization permits GitHub device login and the service is up, you can instead run `./login github` and follow GitHub’s browser instructions manually, then repeat `./up --no-team`. For automatic opening of GitHub’s device page, the host forwarder needs passthrough and `github.com` in the whitelist.
+- **Codex browser missing or callback stalled**. Check `./status`, the host whitelist startup message and port 1455. Restart the OAuth server after edits and retry `./login`. No callback port mapping is needed.
+- **No exercise or missing window**. Check `./status`, inspect `./attach classroom` for prompts and confirm the tutor requested an exercise. Service health covers kkt and the web server. Inspect `docker compose --env-file settings.env logs tutor` for startup failures. After an interruption, ask the orchestrator to review the active lesson before starting another. Use `./up` to restore missing persistent roles. The development scripts below use separate state and a different port.
 
 ## Request maintenance
 
-Between lessons, ask the orchestrator for a specific change. For example, “Have the developer improve the classroom keyboard controls and test them.” The orchestrator sends one task at a time over a private kkt channel. A fresh Codex developer runs in a detached `developer` window in the same `spanish` tmux session, reports back and exits. In Docker, sign in once with `./login` for the developer even if you chose another provider for the orchestrator. Local test mode reuses the host Codex login.
+Between lessons, ask the orchestrator for a specific change. For example, “Have the developer improve the classroom keyboard controls and test them.” The orchestrator sends one task at a time over a private kkt channel. A fresh Codex developer runs in a detached `developer` window in the same `spanish` tmux session, reports back and exits. In Docker, sign in once with `./login` for the developer even if you chose another provider for the orchestrator. Both Docker modes require the container login. Only `scripts/dev-up` reuses the host Codex login.
 
 - Choose **teacher** for software, prompts, tests and configuration in the public checkout. Use synthetic examples and keep personal information out of these changes.
 - Choose **learner** for repairs to private records in the learner checkout. Ordinary lesson planning, assessment and sync stay with the orchestrator.
@@ -74,16 +149,6 @@ Use `settings.env` for local overrides. Shell environment values take precedence
 kkt stays on container loopback at `http://localhost:7420/mcp`. Run `./up` after changing settings. Recreating the service ends running terminals.
 
 The [team configuration](config/team.json) selects the provider, model and instructions for the three lesson roles. The on-demand developer uses [separate instructions](agents/developer/AGENT.md). Codex is the default. For Claude, Muse, Antigravity or OpenCode, use `./login orchestrator`, `./login classroom` or `./login tutor` after configuring that role. Complete sign-in and exit the interactive client. Each non-Codex role uses its own home under `/data/profiles/agents/<role>/<provider>`. Check for permission or onboarding prompts in each window. To apply changed instructions to running agents, finish the lesson, then run `./down` and `./up`.
-
-### Browser forwarding and optional GitHub access
-
-The image includes clients for [docker-dev's forwarding services](https://github.com/sam-mfb/docker-dev/blob/main/fwd_servers.sh). Codex sign-in requires the OAuth forwarder. Personal mode needs GitHub access through the Git credential forwarder or a GitHub CLI login. Local learner Git needs neither.
-
-- Run the servers privately on the Docker host. The Git credential forwarder transports credentials in plaintext. Set `GIT_CREDENTIAL_FORWARDER_SERVER` and `OAUTH2_FORWARDER_SERVER` in `settings.env` if the default addresses differ.
-- Allow `auth.openai.com` in the host OAuth allowlist before starting `o2f-server`. See [settings.env.example](settings.env.example). Codex needs no passthrough mode. Compose sets `BROWSER=o2f-browser` to open the sign-in page on the host and relay the callback to the container. Keep host loopback port 1455 free during login. If the browser fails to open, check `./status` and the host allowlist, then retry `./login`.
-- Git uses the GitHub HTTPS credential helpers. For the GitHub CLI's own session, run `./login github`. Use `./status` to check connectivity and GitHub authentication.
-
-A healthy service checks both kkt and the web server. Confirm agent delivery separately by completing an exercise. If startup fails, inspect `docker compose logs tutor`. If a window is missing, inspect `./status` and recheck provider sign-in.
 
 ## Storage
 
@@ -103,7 +168,24 @@ The host checkout mounts writable at `/opt/spanish`. In the container, `SPANISH_
 
 Back up all three volumes securely with the service stopped. A learner push omits live state, sign-ins and messages. For isolated test deployments, leave `LEARNER_REPO` blank and choose a unique `SPANISH_VOLUME_PREFIX`, Compose project name and host port.
 
-## Local Codex test mode
+## Development only
+
+### Nested development workspace
+
+When the checkout is on the external Docker volume `dev-workspace`, use Docker with volume subpath support. In each shell, change directories and define this helper to pass both Compose files through sudo.
+
+```bash
+cd /workspace/spanish/spanish
+spanish_dev() { sudo -n env COMPOSE_FILE=compose.yml:compose.workspace.yml "$@"; }
+spanish_dev ./up --no-team
+spanish_dev ./login
+spanish_dev ./up
+spanish_dev ./attach
+```
+
+Prefix subsequent commands with `spanish_dev` too, for example `spanish_dev ./attach tutor`, `spanish_dev ./status` and `spanish_dev ./down`. The published port belongs to the Docker host.
+
+### Local Codex test mode
 
 Run from a trusted checkout with Python 3, Git, tmux, kkt and a signed-in Codex CLI. **Agents run directly on the host with full access and no approval prompts.** They use your Codex login (`CODEX_HOME`, default `~/.codex`). Use an existing tmux session named `spanish` or create one first.
 
