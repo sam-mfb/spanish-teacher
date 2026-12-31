@@ -113,6 +113,9 @@ class DeveloperTest(BusFixture):
             self.assertIn(f'SPANISH_TARGET="{target}"', policy)
             self.assertEqual("SPANISH_LEARNING" in policy, target == "learner")
             self.assertEqual(args[0], "exec")
+            settings = [value for flag, value in zip(args, args[1:]) if flag == "-c"]
+            self.assertIn('model_reasoning_effort="high"', settings)
+            self.assertIn(policy, settings)
             self.assertEqual(args[-1], "-")
             self.assertNotIn("resume", args)
             self.assertEqual(args[args.index("--sandbox") + 1], "danger-full-access")

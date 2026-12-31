@@ -163,6 +163,7 @@ def execute(job):
     with tempfile.TemporaryDirectory(dir=KKT) as directory:
         report = Path(directory) / "report"
         subprocess.run(["codex", "exec", "--sandbox", "danger-full-access", "--disable", "memories",
+                        "-c", 'model_reasoning_effort="high"',
                         "-c", "shell_environment_policy.set={" + settings + "}", "-o", report, "-"],
                        input=prompt, text=True, cwd=root, env=env, check=True,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
