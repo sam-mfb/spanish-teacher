@@ -83,6 +83,16 @@ def update(command, lesson, body):
     expected = os.environ.get("SPANISH_LESSON_ID")
     if (expected or os.environ.get("SPANISH_AGENT") == "tutor") and expected != lesson:
         raise ValueError("tutor lesson does not match the active lesson")
+    if command == "handover":
+        # Check under the same lock as incoming turns. A saved handover closes
+        # the browser for writes, including when the tutor ends via chat.
+        sys.path.insert(0, str(TUTOR.parent.parent / "classroom"))
+        from journal import Journal
+        journal = Journal(lesson, directory)
+        if journal.pending:
+            raise ValueError("reply to pending classroom turns before handover")
+        if journal.state["phase"] == "debrief":
+            raise ValueError("lesson already closed for debrief")
     name = "observations.md" if command == "observe" else "handover.md"
     stamp = datetime.now(timezone.utc).isoformat(timespec="seconds")
     with (directory / name).open("a") as record:

@@ -81,15 +81,37 @@ def teach():
     session = LESSONS / "sessions" / sid
     assert "Practice greetings" in (session / "briefing.md").read_text()
     (TRACE / sid).write_text(str(os.getpid()))
+
+    def say(key, text, reply_to=None):
+        payload = dict(id=key, text=text)
+        if reply_to:
+            payload["reply_to"] = reply_to
+        run("scripts/classroom", "message", stdin=json.dumps(payload))
+
+    def receive():
+        while True:
+            event = json.loads(run("scripts/classroom", "wait", "--team"))
+            assert event["session"] == sid
+            if event["type"] != "team":
+                return event
+
+    say("welcome", "¡Hola!")
     run("scripts/bus", "send", "classroom", f"Greetings exercise {sid}")
-    notice = run("scripts/bus", "wait")
+    greeting = receive()
+    assert greeting["type"] == "learner" and greeting["text"] == "¡Buenos días!"
+    say("reply", "¿Cómo saludas?", greeting["id"])
+    work = receive()
     events = [json.loads(line) for line in (session / "exercises.jsonl").read_text().splitlines()]
-    publish, submit = events[:2]
+    publish, submit = [e for e in events if e["type"] in ("publish", "submit")]
     assert publish["type"] == "publish" and submit["type"] == "submit"
     exercise_id = publish["exercise"]["id"]
-    assert sid in notice and exercise_id in notice
+    assert work["type"] == "exercise" and work["id"] == exercise_id
     assert submit["submission"]["exercise_id"] == exercise_id
     assert submit["submission"]["answers"] == {"q": "Hola"}
+    say("feedback", "¡Bien!", work["id"])
+    end = receive()
+    assert end["type"] == "end"
+    say("bye", "¡Hasta pronto!", end["id"])
     run("scripts/lesson", "observe", stdin="Respondió Hola.\n")
     run("scripts/lesson", "handover", stdin="Saludó sin ayuda.\n")
 
@@ -142,12 +164,19 @@ def http_client():
         assert pid not in seen
         seen.add(pid)
         assert windows() == {"orchestrator", "classroom", "tutor"}
-        data = {"session": sid, "exercise_id": state["exercise"]["id"], "answers": {"q": "Hola"}}
-        req = Request(URL + "submit", json.dumps(data).encode(), {
-            "Content-Type": "application/json", "Origin": "http://localhost:8080",
-        })
-        with urlopen(req, timeout=15) as response:
-            assert json.load(response)["submission"]["answers"] == data["answers"]
+        assert state["messages"][0]["text"] == "¡Hola!"
+
+        def post(route, **data):
+            req = Request(URL + route, json.dumps(dict(session=sid, **data)).encode(), {
+                "Content-Type": "application/json", "Origin": "http://localhost:8080",
+            })
+            with urlopen(req, timeout=15) as response:
+                return json.load(response)
+
+        post("message", id="intro", text="¡Buenos días!")
+        result = post("submit", exercise_id=state["exercise"]["id"], answers={"q": "Hola"})
+        assert result["submission"]["answers"] == {"q": "Hola"}
+        assert post("end", id="finish")["phase"] == "ending"
         marker = TRACE / f"done-{n}"
         wait_for("assessment", lambda: marker.exists() and marker.read_text() == sid)
         print(f"Lesson {n + 1} and local learner sync passed", flush=True)

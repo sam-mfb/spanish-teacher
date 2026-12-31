@@ -1,4 +1,5 @@
 settings.env
+elevenlabs_key
 .env
 backups/
 *.tar.gz

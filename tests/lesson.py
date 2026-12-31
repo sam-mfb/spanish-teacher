@@ -17,8 +17,11 @@ class LessonTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
         self.data = root / "learning"
-        self.script = shutil.copy(ROOT / "scripts/lesson", root)
-        tutor = root / "tutor"
+        (root / "scripts").mkdir()
+        (root / "classroom").mkdir()
+        shutil.copy(ROOT / "classroom/journal.py", root / "classroom")
+        self.script = shutil.copy(ROOT / "scripts/lesson", root / "scripts")
+        tutor = root / "scripts/tutor"
         tutor.write_text('''#!/bin/sh
 set -eu
 cd "$SPANISH_LEARNING"

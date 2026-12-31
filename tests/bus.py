@@ -108,6 +108,29 @@ class BusTest(BusFixture):
             self.assertEqual(waiter.returncode, 0)
             self.assertEqual(output, "[lesson1] tutor: ready\n")
 
+    def test_classroom_wait(self):
+        session = "20261228-221000-abcdef12"
+        directory = self.root / "sessions" / session
+        directory.mkdir(parents=True)
+        self.current.write_text(session)
+        journal = directory / "exercises.jsonl"
+        journal.write_text(json.dumps(dict(type="learner", id="learner-1", text="Hola",
+                                            time="2026-12-28T22:10:00Z")) + "\n")
+        env = dict(self.env, SPANISH_AGENT="tutor", SPANISH_LESSON_ID=session)
+        cli = BUS.with_name("classroom")
+
+        def wait():
+            return json.loads(subprocess.check_output(
+                [cli, "wait", "--team", "--timeout", "3"], env=env, timeout=6))
+
+        self.bus("classroom", "send", "tutor", "Publicado")
+        self.assertEqual(wait()["id"], "learner-1")
+        subprocess.run([cli, "message"], env=env, input=json.dumps(
+            dict(id="reply", reply_to="learner-1", text="¿Qué tal?")),
+            capture_output=True, check=True, text=True, timeout=5)
+        self.assertEqual(wait()["text"], f"[{session}] classroom: Publicado")
+        self.assertNotIn("Publicado", journal.read_text())
+
     def test_session_change(self):
         self.bus("classroom", "send", "tutor", "stale")
         self.bus("tutor", "send", "classroom", "old exercise")

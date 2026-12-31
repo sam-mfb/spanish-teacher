@@ -17,7 +17,7 @@ if [[ $# == 0 ]]; then
         exit 1
     fi
     compose exec -T tutor /opt/spanish/container/start-team.sh
-    echo "Use ./attach orchestrator to plan a lesson and ./attach tutor once it starts."
+    echo "Use ./attach orchestrator to plan a lesson. After any tutor onboarding, open the classroom URL in your browser to chat and complete exercises."
 else
     echo "For first-time Codex setup, run ./login followed by ./up."
 fi

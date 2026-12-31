@@ -1,0 +1,12 @@
+# Optional override. Resolve paths relative to compose.yml in the checkout root.
+services:
+  tutor:
+    environment:
+      ELEVENLABS_VOICE_ID: ${ELEVENLABS_VOICE_ID:-UNIruiz09F4kWYjRpOvy}
+    volumes:
+      - type: bind
+        source: ${ELEVENLABS_KEY_FILE:?Set the absolute path to the host secret file}
+        target: /run/secrets/elevenlabs_key
+        read_only: true
+        bind:
+          create_host_path: false
