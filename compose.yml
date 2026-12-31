@@ -1,3 +1,5 @@
+name: spanish
+
 services:
   tutor:
     build: .

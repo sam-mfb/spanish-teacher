@@ -54,7 +54,7 @@ def wait_for_role(role, lesson=""):
 def lifecycle(tmux):
     # Pin every tmux call to an isolated socket, even when running inside tmux.
     wrapper = tmp / "tmux"
-    wrapper.write_text(f'#!/bin/sh\nexec "{tmux}" -f /dev/null -S "{tmp}/socket" "$@"\n')
+    wrapper.write_text(f'#!/bin/sh\nexec "{tmux}" -f "{team.ROOT}/config/tmux.conf" -S "{tmp}/socket" "$@"\n')
     wrapper.chmod(0o700)
     provider = tmp / "codex"
     provider.write_text("""#!/usr/bin/env python3
@@ -71,6 +71,7 @@ time.sleep(60)
                                  "SPANISH_LESSON_ID": "stale"}, clear=True):
         try:
             main()
+            assert subprocess.check_output([wrapper, "show-options", "-gv", "prefix"], text=True).strip() == "C-a"
             main()
             assert team.windows() == {"orchestrator": "", "classroom": ""}
             for role in team.windows():
